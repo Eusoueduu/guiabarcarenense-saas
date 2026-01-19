@@ -1,0 +1,7 @@
+{
+  "name": "GuiaBarcarenense SaaS",
+  "description": "A comprehensive local business directory SaaS with multi-tier subscriptions, analytics, and role-based access control.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}
