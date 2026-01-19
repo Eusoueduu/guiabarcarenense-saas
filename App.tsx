@@ -76,7 +76,7 @@ const Login: React.FC = () => {
 const Register: React.FC = () => {
     const [searchParams] = useSearchParams();
     const navigate = useNavigate();
-    const { login, addBusiness, isAuthenticated, user, fetchBusinesses } = useStore();
+    const { login, isAuthenticated, user, fetchBusinesses } = useStore();
 
     useEffect(() => {
         if (isAuthenticated) {
@@ -107,7 +107,7 @@ const Register: React.FC = () => {
         setLoading(true); setError('');
         
         try {
-            // 1. Sign Up Auth
+            // 1. Criar usuário no Auth
             const { data: authData, error: authError } = await supabase.auth.signUp({
                 email, password, options: { data: { full_name: name, role: accountType } }
             });
@@ -115,20 +115,19 @@ const Register: React.FC = () => {
             
             if (authData.user) {
                 const userId = authData.user.id;
-                let businessId = '';
+                const isPaid = selectedPlan !== 'basic';
 
-                // 2. Se for empresa, cria o registro
+                // 2. Criar registro da empresa
+                // SEGURANÇA: Independente do que o usuário escolher no front,
+                // salvamos como 'basic' e status 'past_due' (se for pago) para impedir fraude.
                 if (accountType === 'business') {
-                    // Se for plano PAGO, criamos como 'past_due' (bloqueado) até que paguem
-                    const isPaid = selectedPlan !== 'basic';
-                    
                     const { data: newBiz, error: bizError } = await supabase.from('businesses').insert({
                         owner_id: userId, 
                         name: businessName, 
                         slug: businessName.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + Math.floor(Math.random() * 1000),
                         category: category.charAt(0).toUpperCase() + category.slice(1), 
                         description: `Bem-vindo ao ${businessName}.`,
-                        plan: 'basic', // Sempre começa no basic no DB por segurança
+                        plan: 'basic', 
                         subscription_status: isPaid ? 'past_due' : 'active', 
                         address_text: address, 
                         city: 'Barcarena', 
@@ -138,24 +137,32 @@ const Register: React.FC = () => {
                     }).select().single();
 
                     if (bizError) throw bizError;
-                    businessId = newBiz.id;
                     await fetchBusinesses();
 
-                    // 3. Se selecionou plano PAGO, inicia Stripe IMEDIATAMENTE
+                    // 3. Tentar iniciar Checkout do Stripe se o plano for pago
                     if (isPaid) {
-                        const { data: sessionData, error: sessionError } = await supabase.functions.invoke('create-checkout-session', {
-                            body: { plan: selectedPlan, businessId, email }
-                        });
-                        
-                        if (sessionError) throw sessionError;
-                        if (sessionData?.url) {
-                            window.location.href = sessionData.url;
-                            return; // Encerra aqui para redirecionar
+                        try {
+                            const { data: sessionData, error: sessionError } = await supabase.functions.invoke('create-checkout-session', {
+                                body: { plan: selectedPlan, businessId: newBiz.id, email }
+                            });
+                            
+                            if (!sessionError && sessionData?.url) {
+                                window.location.href = sessionData.url;
+                                return; 
+                            }
+                        } catch (fError) {
+                            console.warn("Falha ao chamar checkout, redirecionando para planos...", fError);
                         }
+                        
+                        // Fallback: Se a Edge Function falhar, redireciona para Pricing para ele pagar manualmente
+                        alert("Sua conta foi criada! Agora você precisa escolher o plano e realizar o pagamento para ativar seu perfil profissional.");
+                        login({ id: userId, email: email, full_name: name, role: accountType });
+                        navigate('/pricing');
+                        return;
                     }
                 }
 
-                login({ id: userId, email: email, full_name: name, role: accountType, avatar_url: undefined });
+                login({ id: userId, email: email, full_name: name, role: accountType });
                 navigate(accountType === 'business' ? '/dashboard' : '/profile');
             }
         } catch (err: any) { 
@@ -166,12 +173,12 @@ const Register: React.FC = () => {
 
     return (
         <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
-            <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
-                <h2 className="text-3xl font-extrabold text-slate-900 tracking-tight">Criar sua Conta</h2>
-                <p className="mt-2 text-sm text-slate-600 font-medium">Junte-se ao maior guia da região.</p>
+            <div className="sm:mx-auto sm:w-full sm:max-w-md text-center px-4">
+                <h2 className="text-3xl font-black text-slate-900 tracking-tight">Criar sua Conta</h2>
+                <p className="mt-2 text-sm text-slate-600 font-medium">Junte-se ao maior guia da região de Barcarena.</p>
             </div>
             <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-lg">
-                <div className="bg-white shadow-2xl shadow-slate-200/60 sm:rounded-3xl border border-slate-100 overflow-hidden">
+                <div className="bg-white shadow-2xl shadow-slate-200/60 sm:rounded-3xl border border-slate-100 overflow-hidden mx-4 sm:mx-0">
                     <div className="grid grid-cols-2 p-2 bg-slate-50 border-b border-slate-100">
                         <button onClick={() => setAccountType('user')} className={`flex items-center justify-center gap-2 py-3 text-sm font-bold rounded-2xl transition-all ${accountType === 'user' ? 'bg-white text-primary shadow-sm ring-1 ring-slate-200' : 'text-slate-500'}`}><UserCircle className="w-5 h-5" /> Sou Cliente</button>
                         <button onClick={() => setAccountType('business')} className={`flex items-center justify-center gap-2 py-3 text-sm font-bold rounded-2xl transition-all ${accountType === 'business' ? 'bg-white text-primary shadow-sm ring-1 ring-slate-200' : 'text-slate-500'}`}><Building2 className="w-5 h-5" /> Sou Empresa</button>
@@ -184,7 +191,7 @@ const Register: React.FC = () => {
                                 <div className="mb-6 p-4 bg-blue-50/50 border border-blue-100 rounded-2xl">
                                     <div className="flex items-center gap-2 text-primary mb-2">
                                         <CreditCard className="w-4 h-4" />
-                                        <span className="text-xs font-bold uppercase tracking-wider">Assinatura</span>
+                                        <span className="text-xs font-bold uppercase tracking-wider">Selecione o Plano</span>
                                     </div>
                                     <select value={selectedPlan} onChange={(e) => setSelectedPlan(e.target.value as PlanType)} className="block w-full px-3 py-3 border border-blue-200 rounded-xl bg-white font-bold text-slate-800 outline-none focus:ring-2 focus:ring-primary/20">
                                         <option value="basic">Plano Grátis (R$ 0,00)</option>
@@ -192,7 +199,7 @@ const Register: React.FC = () => {
                                         <option value="premium">Premium (R$ 69,90/mês)</option>
                                     </select>
                                     <p className="text-[10px] text-blue-600 font-bold mt-3 leading-tight italic">
-                                        * Planos pagos exigem checkout imediato para ativação do perfil.
+                                        * Planos pagos exigem pagamento imediato após o cadastro.
                                     </p>
                                 </div>
                             )}
@@ -205,12 +212,12 @@ const Register: React.FC = () => {
 
                             {accountType === 'business' && (
                                 <div className="pt-6 border-t border-slate-100 animate-in fade-in slide-in-from-top-2">
-                                    <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-2">Dados do Estabelecimento</h3>
+                                    <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-2">Dados da Empresa</h3>
                                     <div className="space-y-5">
-                                        <div><label className="block text-sm font-bold text-slate-700 mb-1.5">Nome Fantasia</label><input type="text" className="appearance-none block w-full px-4 py-3 border border-slate-300 rounded-xl bg-slate-50 focus:bg-white outline-none" value={businessName} onChange={e => setBusinessName(e.target.value)} placeholder="Ex: Doce Vida Doceria" /></div>
-                                        <div><label className="block text-sm font-bold text-slate-700 mb-1.5">Categoria Principal</label><input list="categories" className="block w-full px-4 py-3 border border-slate-300 rounded-xl bg-slate-50 focus:bg-white outline-none" value={category} onChange={e => setCategory(e.target.value)} placeholder="Selecione ou digite..." /><datalist id="categories"><option value="Restaurantes" /><option value="Cafeterias" /><option value="Mercados" /><option value="Academias" /><option value="Beleza" /></datalist></div>
+                                        <div><label className="block text-sm font-bold text-slate-700 mb-1.5">Nome Fantasia</label><input type="text" className="appearance-none block w-full px-4 py-3 border border-slate-300 rounded-xl bg-slate-50 focus:bg-white outline-none" value={businessName} onChange={e => setBusinessName(e.target.value)} placeholder="Ex: Panificadora Alfa" /></div>
+                                        <div><label className="block text-sm font-bold text-slate-700 mb-1.5">Categoria</label><input list="categories" className="block w-full px-4 py-3 border border-slate-300 rounded-xl bg-slate-50 focus:bg-white outline-none" value={category} onChange={e => setCategory(e.target.value)} placeholder="Selecione..." /><datalist id="categories"><option value="Restaurantes" /><option value="Cafeterias" /><option value="Mercados" /></datalist></div>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                            <div><label className="block text-sm font-bold text-slate-700 mb-1.5">Telefone / WhatsApp</label><input type="text" className="appearance-none block w-full px-4 py-3 border border-slate-300 rounded-xl bg-slate-50 focus:bg-white outline-none" value={phone} onChange={e => setPhone(e.target.value)} placeholder="(91) 90000-0000" /></div>
+                                            <div><label className="block text-sm font-bold text-slate-700 mb-1.5">WhatsApp</label><input type="text" className="appearance-none block w-full px-4 py-3 border border-slate-300 rounded-xl bg-slate-50 focus:bg-white outline-none" value={phone} onChange={e => setPhone(e.target.value)} placeholder="(91) 90000-0000" /></div>
                                             <div><label className="block text-sm font-bold text-slate-700 mb-1.5">Endereço</label><input type="text" className="appearance-none block w-full px-4 py-3 border border-slate-300 rounded-xl bg-slate-50 focus:bg-white outline-none" value={address} onChange={e => setAddress(e.target.value)} placeholder="Rua, Número - Bairro" /></div>
                                         </div>
                                     </div>
@@ -218,7 +225,7 @@ const Register: React.FC = () => {
                             )}
 
                             <button onClick={handleRegister} disabled={loading} className={`w-full flex justify-center py-4 px-4 border border-transparent rounded-2xl shadow-xl text-sm font-black text-white transition-all hover:scale-[1.02] active:scale-95 disabled:opacity-70 disabled:hover:scale-100 ${accountType === 'user' ? 'bg-slate-900' : 'bg-primary shadow-primary/20'}`}>
-                                {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : (accountType === 'user' ? 'CRIAR MINHA CONTA' : (selectedPlan === 'basic' ? 'CADASTRAR EMPRESA GRÁTIS' : 'PAGAR E ATIVAR AGORA'))}
+                                {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : (accountType === 'user' ? 'CRIAR CONTA GRÁTIS' : (selectedPlan === 'basic' ? 'CADASTRAR EMPRESA GRÁTIS' : 'PAGAR E ATIVAR AGORA'))}
                             </button>
                         </div>
                     </div>
@@ -234,9 +241,8 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; roles?: string[] }> 
 
   if (!isAuthenticated) return <Navigate to="/login" />;
   
-  // Bloqueia acesso ao dashboard se for empresa mas o pagamento estiver pendente
+  // Se for empresa e o pagamento estiver bloqueado, manda para os planos
   if (user?.role === 'business' && myBusiness?.subscription_status === 'past_due') {
-      alert("Seu pagamento está pendente. Por favor, conclua a assinatura para acessar o dashboard.");
       return <Navigate to="/pricing" />;
   }
 
